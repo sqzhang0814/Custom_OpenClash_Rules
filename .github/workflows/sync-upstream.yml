@@ -21,6 +21,8 @@ jobs:
       - name: Check generator regressions
         run: python3 -m unittest discover -s tests -v
       - name: Generate files from upstream
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/update_config.py
       - name: Validate generated YAML
         run: |

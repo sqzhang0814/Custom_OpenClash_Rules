@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -140,6 +141,9 @@ BUSINESS_SELECT_GROUPS = (
 
 def fetch_text(url: str) -> str:
     request = Request(url, headers={"User-Agent": "sqzhang0814-Custom-OpenClash-Rules"})
+    token = os.environ.get("GITHUB_TOKEN")
+    if url == UPSTREAM_COMMIT_URL and token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urlopen(request, timeout=30) as response:  # nosec B310: fixed HTTPS URLs above
         return response.read().decode("utf-8")
 

@@ -7,6 +7,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import update_config as config
 
 
+class FetchAuthenticationTests(unittest.TestCase):
+    def test_token_is_limited_to_upstream_api_request(self):
+        with patch.dict("os.environ", {"GITHUB_TOKEN": "test-token"}), patch.object(
+            config, "urlopen"
+        ) as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b"ok"
+            config.fetch_text(config.UPSTREAM_COMMIT_URL)
+            api_request = urlopen.call_args.args[0]
+            self.assertEqual(api_request.get_header("Authorization"), "Bearer test-token")
+            self.assertNotIn("Authorization", api_request.headers)
+            config.fetch_text(config.raw_url("abc", "example.yaml"))
+            self.assertIsNone(urlopen.call_args.args[0].get_header("Authorization"))
+
+    def test_api_request_works_without_token(self):
+        with patch.dict("os.environ", {}, clear=True), patch.object(config, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b"ok"
+            config.fetch_text(config.UPSTREAM_COMMIT_URL)
+            self.assertIsNone(urlopen.call_args.args[0].get_header("Authorization"))
+
+
 class BusinessProviderTests(unittest.TestCase):
     group = (
         '  - name: "Example"\n'
