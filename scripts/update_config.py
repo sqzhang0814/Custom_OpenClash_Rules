@@ -24,7 +24,8 @@ PERSONAL_OUTPUT_CONF = ROOT / "overwrite/yaml/Custom_Clash_Full_Personal.conf"
 METADATA = ROOT / "upstream-source.json"
 CUSTOM_RULES = ROOT / "custom-rules.yaml"
 PERSONAL_YAML_FILENAME = "Custom_Clash_Full_Personal.yaml"
-PERSONAL_DOWNLOAD_OPTIONS = ", force=false, cron=0 6 * * *, restart=true"
+PERSONAL_DOWNLOAD_OPTIONS = ", force=false, cron=55 5 * * *, restart=false"
+PERSONAL_YAML_DIGEST_PREFIX = "# Linked-YAML-SHA256: "
 
 MICROSOFT_CN_PROVIDER_NAME = "Microsoft_CN"
 MICROSOFT_CN_PROVIDER_URL = (
@@ -758,6 +759,7 @@ def render_conf(
     upstream_conf: str,
     source_url: str,
     yaml_filename: str = "Custom_Clash_Full.yaml",
+    linked_yaml_sha256: str | None = None,
 ) -> str:
     required = ("[General]", "CONFIG_FILE", "SUB_INFO_URL", "ruby_map_edit")
     if any(token not in upstream_conf for token in required):
@@ -779,8 +781,10 @@ def render_conf(
     if yaml_filename != "Custom_Clash_Full.yaml":
         rendered = rendered.replace("Custom_Clash_Full.yaml", yaml_filename)
     if yaml_filename == PERSONAL_YAML_FILENAME:
-        # Use the cached template at startup. OpenClash's native cron downloader
-        # refreshes it daily and restarts after a successful download.
+        # Prepare the new YAML at 05:55 without restarting. The native overlay
+        # update at 06:00 owns the single restart. The linked digest below makes
+        # any new YAML bytes produce new overlay bytes as well, so an unchanged
+        # overlay cannot answer HTTP 304 after the YAML has changed.
         rendered, count = re.subn(
             r"(?m)^(DOWNLOAD_FILE\s*=.*)$",
             lambda match: re.sub(
@@ -791,14 +795,23 @@ def render_conf(
         )
         if count != 1:
             raise ValueError("Personal module must have exactly one download job")
-    return (
+        if (
+            not isinstance(linked_yaml_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", linked_yaml_sha256)
+        ):
+            raise ValueError("Personal module requires the linked YAML SHA-256 digest")
+    header = (
         "# GENERATED FILE — source module is synchronized by GitHub Actions.\n"
         f"# Source: {source_url}\n"
-        f"{rendered}"
     )
+    if yaml_filename == PERSONAL_YAML_FILENAME:
+        header += f"{PERSONAL_YAML_DIGEST_PREFIX}{linked_yaml_sha256}\n"
+    return header + rendered
 
 
-def validate_rendered_personal_conf(conf_text: str) -> None:
+def validate_rendered_personal_conf(
+    conf_text: str, expected_linked_yaml_sha256: str | None = None
+) -> None:
     expected_url = (
         "https://cdn.jsdelivr.net/gh/sqzhang0814/Custom_OpenClash_Rules@"
         f"refs/heads/main/cfg/yaml/{PERSONAL_YAML_FILENAME}"
@@ -814,7 +827,16 @@ def validate_rendered_personal_conf(conf_text: str) -> None:
         raise ValueError("Personal overwrite module has an unexpected CONFIG_FILE")
     downloads = re.findall(r"(?m)^DOWNLOAD_FILE\s*=.*$", conf_text)
     if len(downloads) != 1 or not downloads[0].endswith(PERSONAL_DOWNLOAD_OPTIONS):
-        raise ValueError("Personal module must use cached startup and native daily updates")
+        raise ValueError("Personal module must prepare YAML at 05:55 without restart")
+    if "\nRESTART = true\n" not in f"\n{conf_text}":
+        raise ValueError("Personal overlay must retain its native restart-on-change behaviour")
+    linked = re.findall(
+        rf"(?m)^{re.escape(PERSONAL_YAML_DIGEST_PREFIX)}([0-9a-f]{{64}})$", conf_text
+    )
+    if len(linked) != 1:
+        raise ValueError("Personal module must contain exactly one valid linked YAML SHA-256")
+    if expected_linked_yaml_sha256 is not None and linked[0] != expected_linked_yaml_sha256:
+        raise ValueError("Personal module linked digest does not match generated YAML")
 
 
 def write_text(path: Path, text: str) -> None:
@@ -837,12 +859,16 @@ def main() -> None:
     personal_rules = read_custom_rules()
     write_text(OUTPUT_YAML, render_yaml(upstream_yaml, personal_rules, yaml_url))
     write_text(OUTPUT_CONF, render_conf(upstream_conf, conf_url))
-    write_text(
-        PERSONAL_OUTPUT_YAML,
-        render_apple_yaml(upstream_yaml, personal_rules, yaml_url),
+    personal_yaml = render_apple_yaml(upstream_yaml, personal_rules, yaml_url)
+    personal_yaml_sha256 = hashlib.sha256(personal_yaml.encode("utf-8")).hexdigest()
+    write_text(PERSONAL_OUTPUT_YAML, personal_yaml)
+    personal_conf = render_conf(
+        upstream_conf,
+        conf_url,
+        PERSONAL_YAML_FILENAME,
+        linked_yaml_sha256=personal_yaml_sha256,
     )
-    personal_conf = render_conf(upstream_conf, conf_url, PERSONAL_YAML_FILENAME)
-    validate_rendered_personal_conf(personal_conf)
+    validate_rendered_personal_conf(personal_conf, personal_yaml_sha256)
     write_text(PERSONAL_OUTPUT_CONF, personal_conf)
     metadata = {
         "upstream_repository": UPSTREAM_REPOSITORY,

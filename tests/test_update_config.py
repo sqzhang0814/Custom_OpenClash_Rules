@@ -1,3 +1,4 @@
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -306,13 +307,22 @@ class MicrosoftGeminiAndPersonalTests(unittest.TestCase):
             "DOWNLOAD_FILE = url=https://example.invalid/original.yaml, path=/etc/openclash/config/Custom_Clash_Full.yaml\n"
             "CONFIG_FILE = /etc/openclash/config/Custom_Clash_Full.yaml\n"
             "SUB_INFO_URL = $EN_KEY1\n"
+            "RESTART = true\n"
             "[Overwrite]\n"
             "ruby_map_edit \"$CONFIG_FILE\" x y z \"$EN_KEY1\"\n"
         )
-        rendered = config.render_conf(upstream_conf, "fixture", config.PERSONAL_YAML_FILENAME)
-        config.validate_rendered_personal_conf(rendered)
+        digest = hashlib.sha256(b"personal-yaml-fixture\n").hexdigest()
+        rendered = config.render_conf(
+            upstream_conf,
+            "fixture",
+            config.PERSONAL_YAML_FILENAME,
+            linked_yaml_sha256=digest,
+        )
+        config.validate_rendered_personal_conf(rendered, digest)
         self.assertNotIn("Custom_Clash_Full_Apple", rendered)
-        self.assertIn(", force=false, cron=0 6 * * *, restart=true\n", rendered)
+        self.assertIn(", force=false, cron=55 5 * * *, restart=false\n", rendered)
+        self.assertIn("\nRESTART = true\n", rendered)
+        self.assertIn(f"{config.PERSONAL_YAML_DIGEST_PREFIX}{digest}\n", rendered)
 
     def test_personal_update_policy_overrides_upstream_without_changing_original(self):
         source = (
@@ -324,15 +334,23 @@ class MicrosoftGeminiAndPersonalTests(unittest.TestCase):
             "[Overwrite]\n"
             'ruby_map_edit "$CONFIG_FILE" x y z "$EN_KEY1"\n'
         )
-        personal = config.render_conf(source, "fixture", config.PERSONAL_YAML_FILENAME)
-        config.validate_rendered_personal_conf(personal)
+        digest = hashlib.sha256(b"personal-yaml-fixture\n").hexdigest()
+        personal = config.render_conf(
+            source,
+            "fixture",
+            config.PERSONAL_YAML_FILENAME,
+            linked_yaml_sha256=digest,
+        )
+        config.validate_rendered_personal_conf(personal, digest)
         download = next(line for line in personal.splitlines() if line.startswith("DOWNLOAD_FILE"))
         for key in ("force=", "cron=", "restart="):
             self.assertEqual(download.count(key), 1)
         self.assertIn("ua=ExistingAgent", download)
-        self.assertTrue(download.endswith(", force=false, cron=0 6 * * *, restart=true"))
+        self.assertTrue(download.endswith(", force=false, cron=55 5 * * *, restart=false"))
+        self.assertIn("\nRESTART = true\n", personal)
         ordinary = config.render_conf(source, "fixture")
         self.assertIn("force=true, cron=0 3 * * 1, ua=ExistingAgent, restart=false", ordinary)
+        self.assertNotIn(config.PERSONAL_YAML_DIGEST_PREFIX, ordinary)
 
     def test_personal_validator_rejects_lost_cache_or_daily_update_settings(self):
         source = (
@@ -340,17 +358,77 @@ class MicrosoftGeminiAndPersonalTests(unittest.TestCase):
             "DOWNLOAD_FILE = url=https://example.invalid/a, path=/etc/openclash/config/Custom_Clash_Full.yaml\n"
             "CONFIG_FILE = /etc/openclash/config/Custom_Clash_Full.yaml\n"
             "SUB_INFO_URL = $EN_KEY1\n"
+            "RESTART = true\n"
             "[Overwrite]\n"
             'ruby_map_edit "$CONFIG_FILE" x y z "$EN_KEY1"\n'
         )
-        good = config.render_conf(source, "fixture", config.PERSONAL_YAML_FILENAME)
+        digest = hashlib.sha256(b"personal-yaml-fixture\n").hexdigest()
+        good = config.render_conf(
+            source,
+            "fixture",
+            config.PERSONAL_YAML_FILENAME,
+            linked_yaml_sha256=digest,
+        )
         for old, new in (
             ("force=false", "force=true"),
-            (", cron=0 6 * * *", ""),
-            ("restart=true", "restart=false"),
+            ("cron=55 5 * * *", "cron=0 6 * * *"),
+            ("restart=false", "restart=true"),
         ):
             with self.subTest(setting=old), self.assertRaises(ValueError):
                 config.validate_rendered_personal_conf(good.replace(old, new))
+
+    def test_personal_digest_links_yaml_bytes_but_not_original_conf(self):
+        source = (
+            "[General]\n"
+            "DOWNLOAD_FILE = url=https://example.invalid/a, path=/etc/openclash/config/Custom_Clash_Full.yaml\n"
+            "CONFIG_FILE = /etc/openclash/config/Custom_Clash_Full.yaml\n"
+            "SUB_INFO_URL = $EN_KEY1\n"
+            "RESTART = true\n"
+            "[Overwrite]\n"
+            'ruby_map_edit "$CONFIG_FILE" x y z "$EN_KEY1"\n'
+        )
+        first_yaml = b"proxies: []\n# content A\n"
+        second_yaml = b"proxies: []\n# content B\n"
+        first_digest = hashlib.sha256(first_yaml).hexdigest()
+        second_digest = hashlib.sha256(second_yaml).hexdigest()
+        first = config.render_conf(
+            source, "fixture", config.PERSONAL_YAML_FILENAME, linked_yaml_sha256=first_digest
+        )
+        second = config.render_conf(
+            source, "fixture", config.PERSONAL_YAML_FILENAME, linked_yaml_sha256=second_digest
+        )
+        self.assertNotEqual(first_digest, second_digest)
+        self.assertNotEqual(first, second)
+        self.assertIn(second_digest, second)
+        self.assertNotIn(first_digest, second)
+        config.validate_rendered_personal_conf(second, second_digest)
+        with self.assertRaises(ValueError):
+            config.validate_rendered_personal_conf(second, first_digest)
+        self.assertNotIn(config.PERSONAL_YAML_DIGEST_PREFIX, config.render_conf(source, "fixture"))
+
+    def test_personal_requires_valid_linked_digest(self):
+        source = (
+            "[General]\n"
+            "DOWNLOAD_FILE = url=https://example.invalid/a, path=/etc/openclash/config/Custom_Clash_Full.yaml\n"
+            "CONFIG_FILE = /etc/openclash/config/Custom_Clash_Full.yaml\n"
+            "SUB_INFO_URL = $EN_KEY1\n"
+            "RESTART = true\n"
+            "[Overwrite]\n"
+            'ruby_map_edit "$CONFIG_FILE" x y z "$EN_KEY1"\n'
+        )
+        for digest in (None, "", "0" * 63, "A" * 64, "g" * 64):
+            with self.subTest(digest=digest), self.assertRaises(ValueError):
+                config.render_conf(
+                    source, "fixture", config.PERSONAL_YAML_FILENAME, linked_yaml_sha256=digest
+                )
+        digest = hashlib.sha256(b"personal-yaml-fixture\n").hexdigest()
+        good = config.render_conf(
+            source, "fixture", config.PERSONAL_YAML_FILENAME, linked_yaml_sha256=digest
+        )
+        marker = f"{config.PERSONAL_YAML_DIGEST_PREFIX}{digest}\n"
+        for broken in (good.replace(marker, ""), good.replace(digest, "f" * 64), good + marker):
+            with self.subTest(broken=broken[-90:]), self.assertRaises(ValueError):
+                config.validate_rendered_personal_conf(broken, digest)
 
 
 class NovixAndAppleCnTests(unittest.TestCase):
