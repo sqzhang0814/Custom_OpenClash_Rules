@@ -1,6 +1,6 @@
 {
   "upstream_repository": "Aethersailor/Custom_OpenClash_Rules",
-  "upstream_commit": "a631647b1cdabd5121ea5b431d17149ac66bbf23",
+  "upstream_commit": "8e3a90ee6e82148a80b847bf9aa4701964758e67",
   "yaml_sha256": "8de99dd0fa11c72d2b2dd899916769eeef86978de1468426d6e997b28c6b3c24",
   "overwrite_conf_sha256": "5067e42f51b297a835325ee2ea42fa36b5772670390e99f5cb9f61ef831c7f5a"
 }
